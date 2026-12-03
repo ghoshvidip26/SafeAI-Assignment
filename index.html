@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wallet</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#14171c;--mute:#6b7280;--line:#e5e7eb;--accent:#2f5bea;--ok:#0f8a4b;--err:#c62828}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main{max-width:980px;margin:0 auto;padding:24px 16px 48px}h1{font-size:22px;margin:0 0 4px}.sub{color:var(--mute);margin:0 0 20px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:760px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px}.card h2{font-size:14px;margin:0 0 12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute)}
+.full{grid-column:1/-1}label{display:block;font-size:13px;color:var(--mute);margin:8px 0 3px}
+input,select{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;font:inherit;background:#fff}
+button{margin-top:12px;padding:8px 14px;border:0;border-radius:6px;background:var(--accent);color:#fff;font:inherit;cursor:pointer}button:disabled{opacity:.5}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:7px 4px;border-bottom:1px solid var(--line);font-size:14px}th{color:var(--mute);font-weight:500}
+.num{text-align:right;font-variant-numeric:tabular-nums}.paise{color:var(--mute);font-size:12px}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);padding:10px 16px;border-radius:8px;color:#fff;display:none;max-width:90vw}
+#toast.ok{background:var(--ok)}#toast.err{background:var(--err)}.empty{color:var(--mute);padding:8px 0}
+</style></head><body><main>
+<h1>Wallet</h1><p class="sub">Balances are stored as integer paise (100 paise = ₹1). Amounts below are entered in rupees.</p>
+<div class="grid">
+ <section class="card"><h2>New account</h2>
+  <form id="fCreate"><label>Account id (optional)</label><input name="id" placeholder="e.g. alice" autocomplete="off"><button>Create</button></form></section>
+ <section class="card"><h2>Deposit</h2>
+  <form id="fDeposit"><label>Account</label><select name="id"></select><label>Amount (₹)</label><input name="amt" inputmode="decimal" placeholder="100.00"><button>Deposit</button></form></section>
+ <section class="card"><h2>Transfer</h2>
+  <form id="fTransfer"><label>From</label><select name="from"></select><label>To</label><select name="to"></select>
+  <label>Amount (₹)</label><input name="amt" inputmode="decimal" placeholder="25.50"><button>Send</button></form></section>
+ <section class="card"><h2>Accounts</h2><div id="accounts"></div></section>
+ <section class="card full"><h2>Recent activity</h2><div id="ledger"></div></section>
+</div></main><div id="toast"></div>
+<script>
+const $=s=>document.querySelector(s);
+const inr=p=>'₹'+(p/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// "12.5" -> 1250 using string math (no floats); null if invalid
+function toPaise(s){const m=/^(\d+)(?:\.(\d{1,2}))?$/.exec(s.trim());return m?parseInt(m[1])*100+parseInt((m[2]||'').padEnd(2,'0')||'0'):null}
+let tt;function toast(msg,ok){const t=$('#toast');t.textContent=msg;t.className=ok?'ok':'err';t.style.display='block';clearTimeout(tt);tt=setTimeout(()=>t.style.display='none',3500)}
+// Served by server.py -> same origin. Opened via Live Server (5500) or file:// -> talk to the API on :8000.
+const API=(location.protocol==='file:'||location.port==='5500'||location.port==='5501')?'http://127.0.0.1:8000':'';
+async function api(method,path,body,key){
+  const r=await fetch(API+path,{method,headers:{...(body?{'Content-Type':'application/json'}:{}),...(key?{'Idempotency-Key':key}:{})},body:body?JSON.stringify(body):undefined});
+  const j=await r.json();if(!r.ok)throw new Error(j.error?.message||'request failed');return j}
+// One idempotency key per form attempt: reused if the request fails, so a retry can't double-apply.
+const keys={};const keyFor=f=>keys[f]??=crypto.randomUUID();
+async function refresh(){
+  const [{accounts},{entries}]=await Promise.all([api('GET','/accounts'),api('GET','/ledger')]);
+  $('#accounts').innerHTML=accounts.length?'<table><tr><th>Account</th><th class="num">Balance</th></tr>'+accounts.map(a=>`<tr><td>${esc(a.id)}</td><td class="num">${inr(a.balance_paise)}<div class="paise">${a.balance_paise} paise</div></td></tr>`).join('')+'</table>':'<div class="empty">No accounts yet.</div>';
+  const opts=accounts.map(a=>`<option value="${esc(a.id)}">${esc(a.id)} (${inr(a.balance_paise)})</option>`).join('');
+  for(const n of ['#fDeposit [name=id]','#fTransfer [name=from]','#fTransfer [name=to]']){const el=$(n),v=el.value;el.innerHTML=opts;if(v)el.value=v}
+  if(accounts.length>1&&$('#fTransfer [name=to]').value===$('#fTransfer [name=from]').value)$('#fTransfer [name=to]').selectedIndex=1;
+  $('#ledger').innerHTML=entries.length?'<table><tr><th>When</th><th>Type</th><th>From</th><th>To</th><th class="num">Amount</th></tr>'+entries.map(e=>`<tr><td>${esc(new Date(e.at).toLocaleString())}</td><td>${e.kind}</td><td>${esc(e.from??'—')}</td><td>${esc(e.to)}</td><td class="num">${inr(e.amount_paise)}</td></tr>`).join('')+'</table>':'<div class="empty">No activity yet.</div>'}
+function wire(id,name,fn){$(id).addEventListener('submit',async e=>{e.preventDefault();const f=e.target,b=f.querySelector('button');b.disabled=true;
+  try{const msg=await fn(f);delete keys[name];f.querySelector('[name=amt]')&&(f.querySelector('[name=amt]').value='');toast(msg,true)}catch(x){toast(x.message,false)}
+  b.disabled=false;refresh().catch(()=>{})})}
+const amt=f=>{const p=toPaise(f.amt.value);if(!p)throw new Error('Enter a positive amount like 100 or 25.50');return p};
+wire('#fCreate','c',async f=>{const id=f.id.value.trim();const a=await api('POST','/accounts',id?{id}:{});f.id.value='';return 'Created '+a.id});
+wire('#fDeposit','d',async f=>{const p=amt(f);const r=await api('POST',`/accounts/${encodeURIComponent(f.id.value)}/deposits`,{amount_paise:p},keyFor('d'));return `Deposited ${inr(p)}. Balance ${inr(r.balance_paise)}`});
+wire('#fTransfer','t',async f=>{const p=amt(f);await api('POST','/transfers',{from:f.from.value,to:f.to.value,amount_paise:p},keyFor('t'));return `Sent ${inr(p)}`});
+refresh().catch(e=>toast(e.message,false));
+</script></body></html>
